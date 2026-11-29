@@ -59,7 +59,7 @@ PRODUCTS = {
 FAMILY_PLURAL = {
     "bourriche": ("bourriche", "bourriches"),
     "moules": ("sachet de moules", "sachets de moules"),
-    "soupe": ("soupe", "soupes"),
+    "soupe": ("soupe de poisson", "soupes de poisson"),
     "encornets": ("barquette d'encornets", "barquettes d'encornets"),
     "st-jacques": ("barquette de St-Jacques", "barquettes de St-Jacques"),
     "palourdes": ("caisse de palourdes", "caisses de palourdes"),
@@ -209,22 +209,115 @@ def render_grand(orders):
             '  </div>'), total
 
 
-def render_foot(orders):
+FAMILY_TITLE = {
+    "bourriche": "Huîtres",
+    "moules": "Moules de bouchot",
+    "st-jacques": "Noix de Saint-Jacques",
+    "palourdes": "Palourdes",
+    "soupe": "Soupes de poisson",
+    "encornets": "Encornets",
+    "rillettes": "Rillettes",
+    "tartare": "Tartares d'algues",
+    "autre": "Autres produits",
+}
+FAMILY_ORDER = ["bourriche", "moules", "st-jacques", "palourdes", "soupe",
+                "encornets", "rillettes", "tartare", "autre"]
+
+
+def family_counts(orders):
+    """Quantités agrégées par famille : {famille: total}"""
     fam = {}
     for o in orders:
         for it in o["items"]:
             fam[it["family"]] = fam.get(it["family"], 0) + it["qty"]
+    return fam
+
+
+def render_foot(orders):
+    fam = family_counts(orders)
     parts = []
-    for family, qty in fam.items():
-        n = int(qty) if float(qty).is_integer() else qty
-        label = FAMILY_PLURAL.get(family, (f"article {family}", f"articles {family}"))
-        if family == "autre":
-            parts.append(f"{n} autre article")
+    for family in FAMILY_ORDER:
+        if family not in fam:
             continue
+        n = fam[family]
+        n = int(n) if float(n).is_integer() else n
+        label = FAMILY_PLURAL.get(family, (f"article", f"articles"))
         parts.append(f"{n} {label[0] if n <= 1 else label[1]}")
-    prep = " · ".join(parts)
-    return (f'  <p class="foot">À préparer : {prep}<br>'
-            'Règlement sur place · CB, chèque ou espèces</p>')
+    return ('  <div class="foot">\n'
+            '    <button class="prep-btn" type="button" id="prep-open">\n'
+            '      <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#0e2b33" '
+            'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">\n'
+            '        <path d="M3 7h18M6 7v13h12V7M9 7V4h6v3"/><path d="M9.5 11v6M14.5 11v6"/>\n'
+            '      </svg>\n'
+            '      Préparation — détail par produit\n'
+            '    </button>\n'
+            f'    <span class="pay">Règlement sur place · CB, chèque ou espèces</span>\n'
+            '  </div>')
+
+
+def render_prep(orders):
+    """Feuille modale : quantités agrégées par produit + qui a commandé quoi."""
+    groups = {}
+    for o in orders:
+        for it in o["items"]:
+            key = (it["family"], it["short"])
+            g = groups.setdefault(key, {"qty": 0.0, "clients": []})
+            g["qty"] += it["qty"]
+            if o["display"] not in g["clients"]:
+                g["clients"].append(o["display"])
+
+    def sort_key(k):
+        family, short = k
+        fi = FAMILY_ORDER.index(family) if family in FAMILY_ORDER else len(FAMILY_ORDER)
+        m = re.search(r"N°(\d)", short)
+        cal = -int(m.group(1)) if m else 0
+        t = re.search(r"(\d+)\s*(huîtres|kg|g)", short)
+        vol = int(t.group(1)) if t else 0
+        return (fi, cal, vol, short)
+
+    fam = family_counts(orders)
+    resume = " · ".join(
+        f"{int(fam[f]) if float(fam[f]).is_integer() else fam[f]} "
+        f"{FAMILY_PLURAL.get(f, ('article', 'articles'))[0 if fam[f] <= 1 else 1]}"
+        for f in FAMILY_ORDER if f in fam)
+
+    out = ['<dialog id="prep" aria-labelledby="prep-title">',
+           '  <div class="sheet">',
+           '    <div class="sheet-head">',
+           '      <div>',
+           '        <h2 id="prep-title">À préparer</h2>',
+           f'        <p class="sd">{len(orders)} commande{"s" if len(orders) > 1 else ""} · {resume}</p>',
+           '      </div>',
+           '      <button class="xbtn" type="button" id="prep-close" aria-label="Fermer">✕</button>',
+           '    </div>']
+
+    current = None
+    for key in sorted(groups, key=sort_key):
+        family, short = key
+        g = groups[key]
+        if family != current:
+            if current is not None:
+                out.append('    </div>')
+            current = family
+            n = fam[family]
+            n = int(n) if float(n).is_integer() else n
+            head = FAMILY_TITLE.get(family, "Autres produits")
+            if family == "bourriche" or family == "moules":
+                lab = FAMILY_PLURAL.get(family, ("", ""))
+                head += f" — {n} {lab[0] if n <= 1 else lab[1]}"
+            out.append('    <div class="pg">')
+            out.append(f'      <h3>{head}</h3>')
+        q = g["qty"]
+        q = int(q) if float(q).is_integer() else q
+        who = " · ".join(g["clients"])
+        out.append(f'      <div class="pr"><span class="n">×{q}</span>'
+                   f'<span class="l">{short}<span class="w">{who}</span></span></div>')
+    if current is not None:
+        out.append('    </div>')
+    out += ['    <p class="hint">Touchez une ligne pour la cocher.</p>',
+            '  </div>',
+            '</dialog>']
+    return "\n".join(out)
 
 
 def replace_block(html, name, content):
@@ -239,6 +332,7 @@ def apply(html, orders):
     grand, total = render_grand(orders)
     html = replace_block(html, "grand", grand)
     html = replace_block(html, "foot", render_foot(orders))
+    html = replace_block(html, "prep", render_prep(orders))
 
     n = len(orders)
     html = re.sub(r'<span class="chip">\d+ commande[s]?</span>',
@@ -287,8 +381,19 @@ def main():
         return 0
 
     if PAGE.exists() and PAGE.read_text(encoding="utf-8") == html:
-        print("page déjà à jour — rien à publier")
-        return 0
+        print("contenu inchangé")
+        if not args.deploy:
+            print("page déjà à jour — rien à publier")
+            return 0
+        # en --deploy, il peut rester une version écrite mais pas encore publiée
+        dirty = subprocess.run(["git", "status", "--porcelain", PAGE.name], cwd=REPO,
+                               capture_output=True, text=True).stdout.strip()
+        ahead = subprocess.run(["git", "log", "origin/main..main", "--oneline"], cwd=REPO,
+                               capture_output=True, text=True).stdout.strip()
+        if not dirty and not ahead:
+            print("page déjà à jour en ligne — rien à publier")
+            return 0
+        print("version locale non publiée détectée → publication")
 
     PAGE.write_text(html, encoding="utf-8")
     print(f"écrit {PAGE.relative_to(REPO)}")
