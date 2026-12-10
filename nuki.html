@@ -242,6 +242,7 @@ body{font-family:var(--font-sans);color:var(--text);background:var(--cream);line
 .cart-line .qty button{width:24px;height:24px;border-radius:50%;border:1px solid #d6d6d6;background:#fff;cursor:pointer;font-size:0.9rem;line-height:1;color:var(--navy)}
 .cart-line .qty span{font-size:0.85rem;min-width:16px;text-align:center}
 .cart-line .rm{background:none;border:none;color:#b23b3b;font-size:0.75rem;cursor:pointer;padding:2px 0;text-decoration:underline}
+.cart-ship{display:flex;justify-content:space-between;font-size:0.85rem;color:var(--text-light);margin-top:12px;padding-top:10px;border-top:1px dashed #e2e2e2}
 .cart-total{display:flex;justify-content:space-between;align-items:baseline;padding:16px 22px;border-top:1px solid #e8e8e8;font-size:0.95rem}
 .cart-total strong{font-family:var(--font-display);font-size:1.3rem;color:var(--navy)}
 .cart-form{padding:0 22px 22px;display:grid;gap:9px}
@@ -477,7 +478,7 @@ body{font-family:var(--font-sans);color:var(--text);background:var(--cream);line
             </div>
           </article>
         </div>
-        <p class="price-note">Prix publics TTC, hors installation et hors frais de livraison. Tarifs relevés le 9&nbsp;décembre&nbsp;2026, susceptibles d'évoluer&nbsp;; le devis et la disponibilité sont confirmés avant paiement.</p>
+        <p class="price-note">Prix publics TTC, hors installation. Frais de port : 10&nbsp;€ par commande, quel que soit le nombre d'articles. Tarifs relevés le 9&nbsp;décembre&nbsp;2026, susceptibles d'évoluer&nbsp;; le devis et la disponibilité sont confirmés avant paiement.</p>
       </div>
     </section>
 
@@ -560,7 +561,7 @@ body{font-family:var(--font-sans);color:var(--text);background:var(--cream);line
       </div>
       <div class="cart-continue"><button type="button" id="cart-continue">&larr; Continuer mes achats</button></div>
       <div class="cart-body" id="cart-items"></div>
-      <div class="cart-total"><span>Total TTC</span><strong id="cart-total">0,00&nbsp;€</strong></div>
+      <div class="cart-total"><span>Total TTC <small style="font-weight:400;color:var(--text-light)">(port inclus)</small></span><strong id="cart-total">0,00&nbsp;€</strong></div>
       <form class="cart-form" id="cart-form" novalidate>
         <div class="row2">
           <div><label for="co-nom">Nom *</label><input id="co-nom" name="name" required autocomplete="name"></div>
@@ -619,7 +620,7 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
 
 <script>
 (function(){
-  var KEY='alpesdata_cart_v1';
+  var KEY='alpesdata_cart_v1', SHIP=1000;
   var cart={};
   try{cart=JSON.parse(localStorage.getItem(KEY)||'{}')||{};}catch(e){cart={};}
   var fab=document.getElementById('cart-fab'), count=document.getElementById('cart-count'),
@@ -643,11 +644,12 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
          '<button type="button" class="rm" data-act="rm" data-sku="'+k+'">Supprimer</button></div>'+
          '<strong>'+eur(it.price*it.qty)+'</strong></div>';
     }
+    if(c>0){h+='<div class="cart-ship"><span>Frais de port</span><strong>'+eur(SHIP)+'</strong></div>';}
     items.innerHTML=h;
-    totalEl.innerHTML=eur(total());
+    totalEl.innerHTML=eur(total()+(c>0?SHIP:0));
     var keys=Object.keys(cart);
     if(keys.length===1&&cart[keys[0]].stripe&&!paying){
-      submit.textContent='Payer en ligne — '+eur(total());
+      submit.textContent='Payer en ligne — '+eur(total()+SHIP);
     }else{
       submit.textContent=paying?'Redirection…':'Envoyer la commande';
     }
@@ -707,7 +709,7 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
     if(!name||!phone||!email||!addr){msg.className='cart-msg ko';msg.textContent='Merci de compléter nom, téléphone, email et adresse.';return;}
     var lines=['Commande Nuki — site alpesdata.com',''];
     for(var k in cart){var it=cart[k];lines.push('• '+it.qty+' × '+it.name+' (réf. '+k+') — '+eur(it.price*it.qty));}
-    lines.push('','Total TTC : '+eur(total()),'Mode : '+mode,'Livraison/retrait : '+addr,'','Client : '+name,'Téléphone : '+phone,'Email : '+email);
+    lines.push('','Sous-total articles : '+eur(total()),'Frais de port : '+eur(SHIP),'Total TTC : '+eur(total()+SHIP),'Mode : '+mode,'Livraison/retrait : '+addr,'','Client : '+name,'Téléphone : '+phone,'Email : '+email);
     if(note)lines.push('Précisions : '+note);
     submit.disabled=true;submit.textContent='Envoi…';msg.className='cart-msg';
     try{
