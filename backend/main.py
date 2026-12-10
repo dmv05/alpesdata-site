@@ -7,11 +7,13 @@ import os
 import re
 import json
 import logging
+import secrets
 import smtplib
 import urllib.parse
 import urllib.request
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from html import escape as _esc
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -449,3 +451,230 @@ async def submit_etude(form: EtudeForm, request: Request):
         logger.error(f"Google Sheet non mis à jour (demande de {form.email}) : {e}")
 
     return SubmitResponse(message="Merci ! Votre demande est envoyée, nous revenons vers vous sous 24 h ouvrées.")
+
+
+# ── Boutique Nuki — commandes ────────────────────────────
+# Le prix ne vient JAMAIS du navigateur : la page envoie des références et des
+# quantités, le total est recalculé ici avant tout enregistrement ou e-mail.
+NUKI_CATALOG: dict[str, tuple[str, int]] = {
+    "221145": ("Smart Lock Ultra", 39900),
+    "221147": ("Smart Lock Pro", 29900),
+    "221148": ("Smart Lock Go", 17900),
+    "220931": ("Keypad 2", 17900),
+    "221197": ("Keypad 2 NFC", 19900),
+    "220648": ("Door Sensor", 5900),
+    "220694": ("Bridge", 9900),
+    "220655": ("Opener", 18900),
+    "100405": ("Fob", 5900),
+    "220586": ("Power Pack", 5900),
+    "221141": ("Universal Cylinder", 10900),
+}
+NUKI_SHIP_CENTS = int(os.getenv("NUKI_SHIP_CENTS", "1000"))
+ORDER_LOG = os.getenv("ORDER_LOG", "/app/data/commandes_nuki.jsonl")
+ORDER_REPLY_TO = os.getenv("ORDER_REPLY_TO", TO_EMAIL)
+
+
+class OrderItem(BaseModel):
+    sku: str = Field(..., min_length=1, max_length=32)
+    qty: int = Field(..., ge=1, le=20)
+
+
+class OrderForm(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    phone: str = Field(..., min_length=6, max_length=40)
+    email: EmailStr
+    address: str = Field(..., min_length=2, max_length=200)
+    mode: str = Field("", max_length=80)
+    note: str = Field("", max_length=1000)
+    items: list[OrderItem] = Field(..., min_length=1, max_length=20)
+    website: str = Field("", max_length=200)  # honeypot anti-robot
+
+
+class OrderResponse(BaseModel):
+    success: bool = True
+    order: str = ""
+    message: str = ""
+
+
+def _eur(cents: int) -> str:
+    return f"{cents / 100:.2f}".replace(".", ",") + " €"
+
+
+def _nuki_shipping(mode: str) -> int:
+    """Frais de port dus uniquement pour une expédition — retrait sur place = 0."""
+    return NUKI_SHIP_CENTS if mode.strip().lower().startswith("expédition") else 0
+
+
+def _log_order(record: dict) -> None:
+    """Trace locale JSONL : best effort, ne bloque jamais la commande."""
+    try:
+        folder = os.path.dirname(ORDER_LOG)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(ORDER_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception as e:
+        logger.error(f"Trace locale de commande non écrite : {e}")
+
+
+def _smtp_send(to_email: str, to_name: str, subject: str, text_body: str,
+               html_body: str, reply_to: str | None = None) -> None:
+    msg = MIMEMultipart("alternative")
+    msg["From"] = f"{FROM_NAME} <{FROM_EMAIL}>"
+    msg["To"] = f"{to_name} <{to_email}>" if to_name else to_email
+    msg["Subject"] = subject
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    msg.attach(MIMEText(text_body, "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASS)
+        server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
+
+
+def _order_html(heading: str, intro: str, record: dict) -> str:
+    rows = "".join(
+        f'<tr><td style="padding:6px 0">{_esc(str(i["qty"]))} × {_esc(i["name"])} '
+        f'<span style="color:#888;font-size:0.85rem">(réf. {_esc(i["sku"])})</span></td>'
+        f'<td style="padding:6px 0;text-align:right">{_esc(_eur(i["line_total"]))}</td></tr>'
+        for i in record["items"]
+    )
+    ship = _eur(record["shipping"]) if record["shipping"] else "—"
+    note = (f'<p style="margin:12px 0 0;color:#2d2d2d"><strong>Précisions :</strong> '
+            f'{_esc(record["note"])}</p>') if record["note"] else ""
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+<body style="font-family:Inter,Arial,sans-serif;background:#f7ebed;padding:32px 16px;margin:0">
+<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+<table style="max-width:600px;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,.08)">
+<tr><td style="background:#1B395A;padding:24px;text-align:center">
+<h1 style="color:#fff;margin:0;font-size:1.25rem;font-weight:600">{_esc(heading)}</h1>
+<p style="color:rgba(255,255,255,.75);margin:6px 0 0;font-size:.9rem">{_esc(record["order"])}</p></td></tr>
+<tr><td style="padding:24px 28px"><p style="margin:0 0 16px;color:#2d2d2d">{_esc(intro)}</p>
+<table style="width:100%;border-collapse:collapse;font-size:.95rem;color:#2d2d2d">{rows}
+<tr><td style="padding:8px 0;border-top:1px solid #eee">Frais de port</td>
+<td style="padding:8px 0;border-top:1px solid #eee;text-align:right">{_esc(ship)}</td></tr>
+<tr><td style="padding:8px 0;font-weight:600">Total TTC</td>
+<td style="padding:8px 0;text-align:right;font-weight:600">{_esc(_eur(record["total"]))}</td></tr></table>
+<table style="width:100%;border-collapse:collapse;font-size:.9rem;color:#555;margin-top:16px">
+<tr><td style="padding:3px 0">Client</td><td style="padding:3px 0">{_esc(record["name"])}</td></tr>
+<tr><td style="padding:3px 0">Téléphone</td><td style="padding:3px 0">{_esc(record["phone"])}</td></tr>
+<tr><td style="padding:3px 0">Email</td><td style="padding:3px 0">{_esc(record["email"])}</td></tr>
+<tr><td style="padding:3px 0">Adresse</td><td style="padding:3px 0">{_esc(record["address"])}</td></tr>
+<tr><td style="padding:3px 0">Mode</td><td style="padding:3px 0">{_esc(record["mode"] or "à définir")}</td></tr>
+</table>{note}</td></tr>
+<tr><td style="background:#0F2640;padding:16px;text-align:center">
+<p style="color:rgba(255,255,255,.5);margin:0;font-size:.75rem">Alpesdata · Briançon · 06 13 21 59 93</p></td></tr>
+</table></td></tr></table></body></html>"""
+
+
+def _send_order_mails(record: dict) -> None:
+    """1) la commande à la boutique (Reply-To = client), 2) l'accusé au client."""
+    summary = "\n".join(f'{i["qty"]} × {i["name"]} — {_eur(i["line_total"])}' for i in record["items"])
+    ship_line = _eur(record["shipping"]) if record["shipping"] else "—"
+    text = (f"Commande {record['order']}\n\n{summary}\n\n"
+            f"Sous-total : {_eur(record['subtotal'])}\nFrais de port : {ship_line}\n"
+            f"Total TTC : {_eur(record['total'])}\n\n"
+            f"Client : {record['name']}\nTéléphone : {record['phone']}\nEmail : {record['email']}\n"
+            f"Adresse : {record['address']}\nMode : {record['mode'] or 'à définir'}\n")
+    if record["note"]:
+        text += f"Précisions : {record['note']}\n"
+    _smtp_send(
+        TO_EMAIL, TO_NAME,
+        f"Commande {record['order']} — {record['name']} — {_eur(record['total'])}",
+        text,
+        _order_html("Nouvelle commande", "Commande reçue depuis alpesdata.com/nuki.html.", record),
+        reply_to=f"{record['name']} <{record['email']}>",
+    )
+
+    client_text = (
+        f"Bonjour {record['name']},\n\nNous avons bien reçu votre commande {record['order']} :\n\n{summary}\n\n"
+        f"Total TTC : {_eur(record['total'])}\n\n"
+        "Aucun paiement n'a été encaissé. Nous vérifions la disponibilité et le mode de livraison, "
+        "puis nous vous envoyons un lien de paiement sécurisé sous 24 h ouvrées.\n\n"
+        f"Alpesdata — 06 13 21 59 93 — {TO_EMAIL}\n"
+    )
+    try:
+        _smtp_send(
+            record["email"], record["name"],
+            f"Votre commande {record['order']} — Alpesdata",
+            client_text,
+            _order_html("Commande reçue",
+                        "Merci ! Nous revenons vers vous sous 24 h ouvrées avec un lien de paiement sécurisé.",
+                        record),
+            reply_to=ORDER_REPLY_TO,
+        )
+    except Exception as e:
+        # La commande est déjà enregistrée et transmise : l'accusé ne doit pas la rendre « échouée ».
+        logger.error(f"Accusé de réception non envoyé pour {record['order']} : {e}")
+
+
+@app.post("/api/commande", response_model=OrderResponse)
+async def submit_order(form: OrderForm, request: Request):
+    if request.headers.get("x-forwarded-for"):
+        client_ip = request.headers["x-forwarded-for"].split(",")[0].strip()
+    else:
+        client_ip = request.client.host if request.client else "unknown"
+
+    if form.website.strip():
+        logger.warning(f"Honeypot commande déclenché ({client_ip}) — commande ignorée")
+        return OrderResponse(message="Commande envoyée.")
+
+    if any(_contains_link(v) for v in (form.name, form.address, form.mode, form.note)):
+        logger.warning(f"Commande bloquée (lien) — {form.email} ({client_ip})")
+        raise HTTPException(
+            status_code=400,
+            detail="Les liens ne sont pas acceptés. Écrivez-nous à info@alpesdata.com ou appelez le 06 13 21 59 93.",
+        )
+
+    if not _check_rate_limit(client_ip):
+        logger.warning(f"Rate limit commande pour {client_ip}")
+        raise HTTPException(status_code=429, detail="Trop de demandes. Réessayez dans une minute.")
+
+    items: list[dict] = []
+    subtotal = 0
+    for it in form.items:
+        if it.sku not in NUKI_CATALOG:
+            raise HTTPException(status_code=400,
+                                detail="Article inconnu. Écrivez-nous à info@alpesdata.com.")
+        name, price = NUKI_CATALOG[it.sku]
+        items.append({"sku": it.sku, "name": name, "qty": it.qty,
+                      "unit": price, "line_total": price * it.qty})
+        subtotal += price * it.qty
+
+    shipping = _nuki_shipping(form.mode)
+    total = subtotal + shipping
+    now = datetime.now(ZoneInfo("Europe/Paris"))
+    order_ref = f"NUKI-{now.strftime('%Y%m%d')}-{secrets.token_hex(2).upper()}"
+
+    record = {
+        "order": order_ref,
+        "date": now.strftime("%d/%m/%Y %H:%M"),
+        "name": form.name.strip(),
+        "phone": form.phone.strip(),
+        "email": str(form.email),
+        "address": form.address.strip(),
+        "mode": form.mode.strip(),
+        "note": form.note.strip(),
+        "items": items,
+        "subtotal": subtotal,
+        "shipping": shipping,
+        "total": total,
+        "ip": client_ip,
+    }
+    _log_order(record)
+
+    try:
+        _send_order_mails(record)
+    except smtplib.SMTPAuthenticationError:
+        logger.error("SMTP auth failed (commande nuki)")
+        raise HTTPException(status_code=500,
+                            detail="Erreur de configuration e-mail. Écrivez à info@alpesdata.com.")
+    except Exception as e:
+        logger.error(f"Erreur envoi commande {order_ref} : {e}")
+        raise HTTPException(status_code=500,
+                            detail="L'envoi a échoué. Réessayez ou écrivez à info@alpesdata.com.")
+
+    logger.info(f"Commande {order_ref} — {form.name} <{form.email}> — {_eur(total)} ({client_ip})")
+    return OrderResponse(order=order_ref,
+                         message=f"Commande {order_ref} envoyée. Nous confirmons sous 24 h ouvrées.")

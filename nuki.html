@@ -632,6 +632,8 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
   function save(){try{localStorage.setItem(KEY,JSON.stringify(cart));}catch(e){}}
   function n(){var t=0;for(var k in cart)t+=cart[k].qty;return t;}
   function total(){var t=0;for(var k in cart)t+=cart[k].qty*cart[k].price;return t;}
+  // Frais de port dus seulement pour une expédition : retrait à Briançon = 0 €.
+  function shipC(){var m=document.getElementById('co-mode');return (m&&/^Expédition/i.test(m.value))?SHIP:0;}
   function render(){
     var c=n(); count.textContent=c;
     fab.classList.toggle('show',c>0||drawer.classList.contains('open'));
@@ -644,12 +646,13 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
          '<button type="button" class="rm" data-act="rm" data-sku="'+k+'">Supprimer</button></div>'+
          '<strong>'+eur(it.price*it.qty)+'</strong></div>';
     }
-    if(c>0){h+='<div class="cart-ship"><span>Frais de port</span><strong>'+eur(SHIP)+'</strong></div>';}
+    var ship=c>0?shipC():0;
+    if(c>0){h+='<div class="cart-ship"><span>Frais de port</span><strong>'+(ship?eur(ship):'offerts')+'</strong></div>';}
     items.innerHTML=h;
-    totalEl.innerHTML=eur(total()+(c>0?SHIP:0));
+    totalEl.innerHTML=eur(total()+ship);
     var keys=Object.keys(cart);
     if(keys.length===1&&cart[keys[0]].stripe&&!paying){
-      submit.textContent='Payer en ligne — '+eur(total()+SHIP);
+      submit.textContent='Payer en ligne — '+eur(total()+ship);
     }else{
       submit.textContent=paying?'Redirection…':'Envoyer la commande';
     }
@@ -687,6 +690,8 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
   fab.addEventListener('click',openCart);
   closeBtn.addEventListener('click',closeCart);
   document.getElementById('cart-continue').addEventListener('click',closeCart);
+  var modeSel=document.getElementById('co-mode');
+  if(modeSel)modeSel.addEventListener('change',render);
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&drawer.classList.contains('open'))closeCart();});
   form.addEventListener('submit',async function(e){
     e.preventDefault();
@@ -707,19 +712,17 @@ document.addEventListener("DOMContentLoaded",function(){var e=document.querySele
         mode=document.getElementById('co-mode').value,
         note=document.getElementById('co-note').value.trim();
     if(!name||!phone||!email||!addr){msg.className='cart-msg ko';msg.textContent='Merci de compléter nom, téléphone, email et adresse.';return;}
-    var lines=['Commande Nuki — site alpesdata.com',''];
-    for(var k in cart){var it=cart[k];lines.push('• '+it.qty+' × '+it.name+' (réf. '+k+') — '+eur(it.price*it.qty));}
-    lines.push('','Sous-total articles : '+eur(total()),'Frais de port : '+eur(SHIP),'Total TTC : '+eur(total()+SHIP),'Mode : '+mode,'Livraison/retrait : '+addr,'','Client : '+name,'Téléphone : '+phone,'Email : '+email);
-    if(note)lines.push('Précisions : '+note);
+    var items=[];
+    for(var k in cart){items.push({sku:k,qty:cart[k].qty});}
     submit.disabled=true;submit.textContent='Envoi…';msg.className='cart-msg';
     try{
-      var r=await fetch('/api/contact',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({name:name,email:email,message:lines.join('\n'),website:''})});
+      var r=await fetch('/api/commande',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:name,phone:phone,email:email,address:addr,mode:mode,note:note,items:items,website:''})});
       var d=await r.json().catch(function(){return{};});
       if(r.ok){
         msg.className='cart-msg ok';
-        msg.textContent='Commande envoyée. Nous revenons vers vous rapidement pour confirmer la disponibilité et le paiement.';
-        cart={};save();render();form.reset();
+        msg.textContent=(d&&d.order)?('Commande '+d.order+' enregistrée. Un accusé de réception vient de partir par e-mail ; nous confirmons la disponibilité et le paiement sous 24 h ouvrées.'):'Commande envoyée. Nous revenons vers vous rapidement pour confirmer la disponibilité et le paiement.';
+        cart={};save();form.reset();render();
       }else{
         msg.className='cart-msg ko';
         msg.textContent=(d&&d.detail)?d.detail:'Envoi impossible pour le moment. Écrivez-nous à info@alpesdata.com.';
