@@ -6,7 +6,7 @@ Usage :
     python3 tools/recap-commandes.py --deploy       # + commit, push et déploiement Coolify
     python3 tools/recap-commandes.py --check        # ne réécrit rien, imprime seulement l'état
 
-Le gabarit (design) vit dans recap-commandes-9f2c.html : le script ne remplace que
+Le gabarit (design) vit dans la page de la tournée (PAGE, ex. recap-commandes-b7e4.html) : le script ne remplace que
 les blocs délimités par <!-- recap:orders:start/end -->, recap:grand, recap:foot,
 le badge « N commandes », le <title> et le sous-titre.
 """
@@ -437,7 +437,7 @@ def main():
                     'TOKEN=$(cat /root/.coolify-token); curl -s -X POST -H "Authorization: Bearer $TOKEN" '
                     f'"http://localhost:8000/api/v1/applications/{COOLIFY_APP}/start?instant_deploy=true"'],
                    check=True)
-    print("déploiement demandé — vérifier https://alpesdata.com/recap-commandes-9f2c.html")
+    print(f"déploiement demandé — vérifier https://alpesdata.com/{PAGE.name}")
     return 0
 
 
