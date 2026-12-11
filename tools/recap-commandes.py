@@ -20,9 +20,10 @@ from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-PAGE = REPO / "recap-commandes-9f2c.html"
-SHEET_ID = "1vdBVm4DG9ZmxFh_NDQxAfoscCUP-wBXIqhEpD8Hl0fw"
-TOURNEE = "3 au 5 décembre 2026"          # à ajuster à chaque tournée
+PAGE = REPO / "recap-commandes-b7e4.html"   # page en ligne de la tournée courante
+SHEET_ID = "1huKIY2NDJBSe0mlQVbSeWuC2zds7HZYBKzTk88aMLhU"  # Commande REZO QUEYRAS 21 au 24 décembre 2026
+TOURNEE = "21 au 24 décembre 2026"        # à ajuster à chaque tournée (ou --tournee)
+ZONE_LABEL = "Rezo Queyras"               # ex. "Rezo Queyras" : remplace la liste des secteurs
 COOLIFY_APP = "630c13132dea4f79b3d93444"  # app alpesdata-site (VPS2)
 VPS2 = "root@147.93.94.187"
 
@@ -39,6 +40,9 @@ PRODUCTS = {
     "N°2 Bourriche de 25": ("N°2 — bourriche de 25 huîtres", "bourriche"),
     "N°2 Bourriche de 50": ("N°2 — bourriche de 50 huîtres", "bourriche"),
     "N°2 Bourriche de 100": ("N°2 — bourriche de 100 huîtres", "bourriche"),
+    "N°1 Bourriche de 25": ("N°1 — bourriche de 25 huîtres", "bourriche"),
+    "N°1 Bourriche de 50": ("N°1 — bourriche de 50 huîtres", "bourriche"),
+    "N°1 Bourriche de 100": ("N°1 — bourriche de 100 huîtres", "bourriche"),
     "St Jacques Barquettes de 0,5": ("Noix de St-Jacques 0,5 kg", "st-jacques"),
     "St Jacques Barquettes de 1 KG": ("Noix de St-Jacques 1 kg", "st-jacques"),
     "Caisse de Palourdes": ("Palourdes 1 kg", "palourdes"),
@@ -139,6 +143,8 @@ def build_orders(header, rows):
             family = "autre"
         products[i] = {"label": label, "short": short, "family": family, "price": price}
 
+    total_col = next((i for i, l in enumerate(header)
+                      if l.strip().lower() == "total"), None)
     orders, warnings = [], []
     for row in rows:
         if not any(c.strip() for c in row):
@@ -164,7 +170,7 @@ def build_orders(header, rows):
         if not items:
             continue
         computed = sum(it["amount"] for it in items)
-        declared = parse_money(row[30])
+        declared = parse_money(row[total_col]) if total_col is not None else None
         if declared is not None and abs(declared - computed) > 0.01:
             warnings.append(f"{prenom} {nom} : calculé {euro(computed)} ≠ formulaire {euro(declared)}")
         orders.append({
@@ -187,7 +193,8 @@ def render_orders(orders):
             tel = (f'<a class="tel" href="tel:+33{o["phone"][1:]}" '
                    f'aria-label="Appeler {o["display"]}">{fmt_phone(o["phone"])}</a>')
         out.append('    <div class="ord">')
-        out.append(f'      <div class="ord-top"><span class="who">{o["display"]}</span>{tel}'
+        sec = f'<span class="sec">{o["sector"]}</span>' if o["sector"] else ""
+        out.append(f'      <div class="ord-top"><span class="who">{o["display"]}</span>{sec}{tel}'
                    f'<span class="sum">{euro(o["total"])}</span></div>')
         out.append('      <div class="lines">')
         for it in o["items"]:
@@ -348,7 +355,8 @@ def apply(html, orders):
         releve = f"{dt.day} {MOIS[dt.month - 1]} {dt.year}"
     except Exception:
         releve = datetime.now().strftime("%d/%m/%Y")
-    zone = " · ".join(s.replace("-", " · ") for s in sectors) if sectors else "secteur à confirmer"
+    zone = ZONE_LABEL or (" · ".join(s.replace("-", " · ") for s in sectors)
+                          if sectors else "secteur à confirmer")
     sub = f"Tournée {zone} — relevé du {releve}"
     html = re.sub(r'<p class="sub">.*?</p>', f'<p class="sub">{sub}</p>', html, count=1, flags=re.S)
     return html, total
@@ -358,7 +366,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--deploy", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--sheet", help="ID du Google Sheet (défaut : tournée du 3-5 décembre)")
+    ap.add_argument("--page", help="page HTML à régénérer (nom de fichier du dépôt)")
+    ap.add_argument("--tournee", help='dates de la tournée, ex. "21 au 24 décembre 2026"')
+    ap.add_argument("--zone-label", dest="zone_label",
+                    help='libellé de zone affiché sous le titre, ex. "Rezo Queyras"')
     args = ap.parse_args()
+
+    global SHEET_ID, PAGE, TOURNEE, ZONE_LABEL
+    if args.sheet:
+        SHEET_ID = args.sheet
+    if args.page:
+        PAGE = REPO / args.page
+    if args.tournee:
+        TOURNEE = args.tournee
+    if args.zone_label is not None:
+        ZONE_LABEL = args.zone_label
 
     header, rows = fetch_rows()
     orders, warnings = build_orders(header, rows)
